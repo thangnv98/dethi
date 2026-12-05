@@ -150,7 +150,13 @@ def _fetch_yolo_figures(raw_images: list) -> dict:
         )
         with urllib.request.urlopen(req, timeout=25) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return {int(p["anh_so"]): p.get("figures") or [] for p in data.get("pages", [])}
+        return {
+            int(p["anh_so"]): {
+                "figures": p.get("figures") or [],
+                "tables": p.get("tables") or [],
+            }
+            for p in data.get("pages", [])
+        }
     except Exception as e:
         print(f"[render] Layout service fallback ({e})", flush=True)
         return {}
@@ -299,7 +305,9 @@ def prepare_cropped_images(crops: list, upright_images: list, out_dir: str, yolo
 
             img = upright_images[page_idx]
             w, h = img.size
-            yolo_figs = (yolo_pages or {}).get(page_no) or []
+            page_layout = (yolo_pages or {}).get(page_no) or {}
+            yolo_figs = page_layout.get("figures", []) if isinstance(page_layout, dict) else page_layout
+            yolo_tables = page_layout.get("tables", []) if isinstance(page_layout, dict) else []
             yolo_box = _match_yolo_box([ymin, xmin, ymax, xmax], yolo_figs)
             if yolo_box:
                 left, top, right, bottom = _snap_yolo_box(img, yolo_box)
@@ -309,6 +317,18 @@ def prepare_cropped_images(crops: list, upright_images: list, out_dir: str, yolo
                         break
                 print(f"[render] Crop {hid} snapped via DocLayout-YOLO ({positions.get(hid, 'center')}): {(left, top, right, bottom)}", flush=True)
             else:
+                # Neu box fallback trung voi bang so lieu da duoc YOLO nhan dien la table -> bo qua (tranh cat trung bang thanh anh)
+                g_area = max(1.0, (ymax - ymin) * (xmax - xmin))
+                is_table_overlap = False
+                for tb in yolo_tables:
+                    ty1, tx1, ty2, tx2 = tb["box_2d"]
+                    inter = max(0.0, min(ymax, ty2) - max(ymin, ty1)) * max(0.0, min(xmax, tx2) - max(xmin, tx1))
+                    if inter / g_area >= 0.50:
+                        is_table_overlap = True
+                        break
+                if is_table_overlap:
+                    print(f"[render] Crop {hid} rejected (overlaps YOLO table)", flush=True)
+                    continue
                 left, top, right, bottom = _refine_crop_box(img, ymin, xmin, ymax, xmax)
             if right - left < 10 or bottom - top < 10:
                 continue

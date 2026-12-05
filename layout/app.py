@@ -250,6 +250,7 @@ def analyze_images(images: list) -> dict:
             "width": w,
             "height": h,
             "figures": [f for f in figs if f["id"] is not None],
+            "tables": tables,
             "layout_summary": summary,
         })
 

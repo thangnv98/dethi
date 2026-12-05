@@ -196,8 +196,8 @@ def analyze_images(images: list) -> dict:
                         pos = "left"
                         break
             f["position"] = pos
-            # Chi gan HINH id cho cac hinh trong than de (tranh logo trang tri o mep tren y2 < 160 hoac goc phai duoi)
-            if fy1 >= 150 or (fx2 - fx1) >= 250:
+            # Chi loc logo trang tri o mep tren TRANG 1 (idx == 1); trang >= 2 giu tat ca hinh
+            if idx > 1 or fy1 >= 150 or (fx2 - fx1) >= 250:
                 f["id"] = next_fig_id
                 next_fig_id += 1
             else:

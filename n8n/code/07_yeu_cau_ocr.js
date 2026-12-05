@@ -1,14 +1,21 @@
 const d = $('Xử lý tiếp?').first().json;
 const { images } = $('Gom ảnh').first().json;
 let layoutGuide = '';
+let annotatedImages = [];
 try {
   const layoutPages = $('Phân tích bố cục YOLO').first().json.pages || [];
   layoutGuide = layoutPages.map((p) => p.layout_summary || '').filter(Boolean).join('\n\n');
+  annotatedImages = layoutPages.map((p) => p.annotated_b64 || '');
 } catch (_) {
   layoutGuide = '';
+  annotatedImages = [];
 }
+const ocrImages = images.map((im, i) => ({
+  mime: annotatedImages[i] ? 'image/jpeg' : im.mime,
+  data: annotatedImages[i] || im.data,
+}));
 const layoutSection = layoutGuide
-  ? `\n\nBẢN ĐỒ BỐ CỤC ĐÃ ĐO TỰ ĐỘNG BẰNG DOCLAYOUT-YOLO (hãy bám sát thứ tự khối và vị trí trái/phải/giữa):\n${layoutGuide}\n`
+  ? `\n\nBẢN ĐỒ BỐ CỤC ĐÃ ĐO TỰ ĐỘNG & ĐÁNH SỐ KHUNG ĐỎ [1], [2]... TRÊN ẢNH (hãy nhìn số [k] trên khung đỏ để đặt đúng thẻ [HÌNH k] và chép đúng tọa độ):\n${layoutGuide}\n`
   : '';
 const prompt = `Các ảnh sau là ảnh chụp một đề thi (có thể kèm đáp án / hướng dẫn chấm), sắp theo thứ tự trang (trang 1 tương ứng anh_so = 1, trang 2 tương ứng anh_so = 2...).${layoutSection}
 Nhiệm vụ: CHÉP LẠI NGUYÊN VĂN sang Markdown và TRẢ VỀ TỌA ĐỘ CÁC HÌNH VẼ để hệ thống tự cắt ảnh gốc chèn vào file Word.
@@ -21,7 +28,7 @@ Quy tắc bắt buộc:
 - Mọi công thức, ký hiệu toán/lí/hóa viết bằng LaTeX: trong dòng dùng $...$, công thức đứng riêng dùng $$...$$. Ví dụ: $\\frac{1}{2}$, $\\sqrt{x^2+1}$, $\\vec{AB}$, $\\mathrm{H_2SO_4}$, $60^\\circ$, ký hiệu song song viết $DE // BC$.
 - Bảng (bảng biến thiên, bảng số liệu, bảng đáp án) viết thành bảng Markdown dạng | ... |, chép ĐẦY ĐỦ tất cả các hàng kể cả hàng tiêu đề đầu tiên.
 - Chỗ có hình vẽ / đồ thị / sơ đồ / hình minh họa:
-  + BẮT BUỘC phải chép đủ TẤT CẢ các hình có trong ảnh (tham khảo vị trí HÌNH_YOLO trong BẢN ĐỒ BỐ CỤC và tự kiểm tra thêm nếu ảnh có hình vẽ nét mảnh mà YOLO chưa liệt kê, ví dụ đồ thị/thấu kính/mạch điện nhỏ), tự đánh số [HÌNH 1], [HÌNH 2], ... liên tục theo đúng thứ tự xuất hiện từ trên xuống dưới của đề; tuyệt đối KHÔNG bỏ sót hình nào và KHÔNG đánh nhầm số/trang của hình.
+  + Trên mỗi ảnh đã vẽ sẵn KHUNG ĐỎ ĐÁNH SỐ [1], [2], [3]... quanh các hình vẽ. Hãy nhìn đúng số [k] trên khung đỏ để đặt thẻ [HÌNH k] vào đúng câu/ý tương ứng trong de_markdown và chép đúng id=k, anh_so, box=[...] từ BẢN ĐỒ BỐ CỤC. Nếu phát hiện hình vẽ chưa được đóng khung đỏ trên ảnh (ví dụ hình nét đứt mảnh), tự đánh số id tiếp theo (không trùng số đã có trên khung đỏ), đặt [HÌNH id] đúng vị trí và trả về box_2d chính xác cho hình đó.
   + Mỗi [HÌNH k] BẮT BUỘC phải đặt NGAY TẠI ĐOẠN/Ý CÓ NHẮC TỚI "(Hình k)" hoặc "Hình k" (ví dụ: ý 1. có "(Hình 1)" -> đặt [HÌNH 1] ngay cạnh/dưới ý 1.; ý 2. có "(Hình 2)" -> đặt [HÌNH 2] ngay cạnh/dưới ý 2.; Câu 3 có "Hình 4" -> đặt [HÌNH 4] ngay cạnh đề Câu 3). TUYỆT ĐỐI KHÔNG dồn nhiều [HÌNH] xuống cuối câu hay cuối phần.
   + Nếu hình nằm BÊN PHẢI hoặc BÊN TRÁI (cùng hàng ngang với phần đề bài của câu): đặt CHỈ phần đề bài + [HÌNH n] vào bảng 2 cột không tiêu đề ("| | |" rồi "|---|---|" rồi "| <phần đề bài> | [HÌNH n: mô tả ngắn] |"). Nếu bên dưới có các phương án A, B, C, D thì đặt bảng phương án A, B, C, D thành một bảng RIÊNG ở ngay bên dưới đúng theo thứ tự hàng ngang của ảnh (ví dụ 2 cột x 2 hàng thì hàng 1 là "| **A.** ... | **B.** ... |", hàng 2 là "| **C.** ... | **D.** ... |"; TUYỆT ĐỐI KHÔNG gộp A với C, B với D và không xếp A, B, C, D thành 4 hàng dọc bên trong bảng 2 cột của hình, cũng không lồng bảng số liệu nhiều cột vào bên trong bảng 2 cột của hình).
   + Nếu nhiều hình nhỏ (như Hình 1, Hình 2, Hình 3, Hình 4) nằm CHUNG trong 1 khung viền hoặc lưới kẻ liền nhau -> giữ nguyên thành MỘT [HÌNH n: ...] duy nhất bao trọn cả khung đó (KHÔNG tách thành nhiều ảnh rời). Chỉ tách thành nhiều [HÌNH] trong bảng nhiều cột nếu các hình hoàn toàn rời rạc, không chung khung viền.
@@ -68,5 +75,5 @@ const schema = {
   },
   required: ['header_trai', 'header_phai', 'de_markdown', 'hinh_anh', 'co_dap_an', 'dap_an_markdown', 'so_cau', 'ghi_chu'],
 };
-const parts = [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];
+const parts = [{ text: prompt }, ...ocrImages.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];
 return [{ json: { data: d, body: { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } } } }];

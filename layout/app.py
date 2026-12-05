@@ -196,8 +196,8 @@ def analyze_images(images: list) -> dict:
                         pos = "left"
                         break
             f["position"] = pos
-            # Chi gan HINH id cho cac hinh trong than de (tranh logo trang tri o mep tren y2 < 160 hoac goc phai duoi)
-            if fy1 >= 150 or (fx2 - fx1) >= 250:
+            # Chi loc logo trang tri o mep tren TRANG 1 (idx == 1); trang >= 2 giu tat ca hinh (tranh mat Hinh 7 o dau trang 3)
+            if idx > 1 or fy1 >= 150 or (fx2 - fx1) >= 250:
                 f["id"] = next_fig_id
                 next_fig_id += 1
             else:
@@ -233,25 +233,44 @@ def analyze_images(images: list) -> dict:
                 parts = []
                 for x in row:
                     if x["cls"] == "figure":
-                        parts.append(f"HÌNH_YOLO (box={x['box_2d']})")
+                        parts.append(f"HÌNH [{x['id']}] (box={x['box_2d']})")
                     else:
                         parts.append(f"{x['cls']} (box={x['box_2d']})")
                 rows_desc.append("  - [2-COL ROW] " + " | ".join(parts))
             else:
                 for x in row:
                     if x["cls"] == "figure":
-                        rows_desc.append(f"  - [HÌNH_YOLO] ({x['position']}, box={x['box_2d']})")
+                        rows_desc.append(f"  - [HÌNH [{x['id']}]] ({x['position']}, box={x['box_2d']})")
                     else:
                         rows_desc.append(f"  - [{x['cls']}] (box={x['box_2d']})")
+
+        # Ve khung do danh so [1], [2], ... (Set-of-Marks) len ban sao anh de gui Gemini nhan dien vi tri chinh xac
+        ann = bgr.copy()
+        active_figs = [f for f in figs if f["id"] is not None]
+        for f in active_figs:
+            fy1, fx1, fy2, fx2 = f["box_2d"]
+            x1, y1 = int(round(fx1 * w / 1000.0)), int(round(fy1 * h / 1000.0))
+            x2, y2 = int(round(fx2 * w / 1000.0)), int(round(fy2 * h / 1000.0))
+            cv2.rectangle(ann, (x1, y1), (x2, y2), (0, 0, 220), 2)
+            label_txt = f"[{f['id']}]"
+            (tw, th), _ = cv2.getTextSize(label_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)
+            bx2 = min(w, x1 + tw + 8)
+            by1 = max(0, y1 - th - 8)
+            by2 = by1 + th + 8
+            cv2.rectangle(ann, (x1, by1), (bx2, by2), (0, 0, 220), -1)
+            cv2.putText(ann, label_txt, (x1 + 4, by2 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+        _, buf = cv2.imencode(".jpg", ann, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        ann_b64 = base64.b64encode(buf.tobytes()).decode("ascii")
 
         summary = f"Trang {idx} ({w}x{h}):\n" + "\n".join(rows_desc)
         pages.append({
             "anh_so": idx,
             "width": w,
             "height": h,
-            "figures": [f for f in figs if f["id"] is not None],
+            "figures": active_figs,
             "tables": tables,
             "layout_summary": summary,
+            "annotated_b64": ann_b64,
         })
 
     return {"pages": pages}

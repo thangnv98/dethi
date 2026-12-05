@@ -432,7 +432,7 @@ def _relocate_mismatched_figures(markdown: str) -> str:
 
 def embed_crops_in_markdown(markdown: str, crop_paths: dict, crop_positions: dict = None) -> str:
     markdown = _fix_latex_control_chars(markdown)
-    markdown = _relocate_mismatched_figures(markdown)
+    # Thu nghiem tat _relocate_mismatched_figures khi dung Set-of-Marks (khung do danh so [1], [2]... tren anh)
     pat = re.compile(r"\[H[ÌI]NH\s+(\d+)(?:\s*:[^\]]*)?\]", re.IGNORECASE)
     br_pat = re.compile(r"(?:\s*<br\s*/?>\s*)+", re.IGNORECASE)
     used_hids = set()

@@ -1,0 +1,14 @@
+# Dịch vụ dựng Word + PDF cho workflow n8n "LGH – Xử lý đề thi sưu tầm"
+# Chạy: docker compose -f docker-compose.render.yml up -d --build
+services:
+  lgh-render:
+    build: ./render
+    container_name: lgh-render
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # chỉ mở trong máy chủ, không lộ ra Internet
+    # Nếu n8n chạy bằng Docker ở compose KHÁC, bỏ dấu # 3 dòng "networks" bên dưới
+    # và thay n8n_default bằng tên network của n8n (xem: docker network ls)
+#    networks: [n8n_net]
+#networks:
+#  n8n_net: { external: true, name: n8n_default }

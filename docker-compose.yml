@@ -1,0 +1,7 @@
+services:
+  lgh-render:
+    build: ./render
+    container_name: lgh-render
+    restart: unless-stopped
+    ports:
+      - "8080:8080"

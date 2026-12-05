@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv/
+venv/
+test_output/
+client_secret*.json
+*.log
+.DS_Store
+Thumbs.db

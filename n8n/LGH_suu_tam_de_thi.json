@@ -1,0 +1,1068 @@
+{
+  "name": "LGH – Xử lý đề thi sưu tầm (Gemini)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30-58/2 13 * * *"
+            },
+            {
+              "field": "cronExpression",
+              "expression": "*/2 14-23 * * *"
+            }
+          ]
+        }
+      },
+      "id": "ef64e022-c4cc-5b31-b479-719be2bc20ab",
+      "name": "13h30–24h, 2 phút/lần",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ================== CẤU HÌNH – SỬA CÁC GIÁ TRỊ DƯỚI ĐÂY ==================\nreturn [{\n  json: {\n    // ID Google Sheet: phần giữa /d/ và /edit trong link sheet\n    SHEET_ID: 'DAN_ID_GOOGLE_SHEET_VAO_DAY',\n    // Tên tab chứa danh sách đề (dòng 1 là tiêu đề, cột A..T theo hướng dẫn)\n    SHEET_TAB: 'Đề thi',\n    // ID thư mục Google Drive chứa kết quả: phần cuối link thư mục .../folders/<ID>\n    OUTPUT_FOLDER_ID: 'DAN_ID_THU_MUC_DRIVE_VAO_DAY',\n    // Địa chỉ dịch vụ dựng Word/PDF (xem README)\n    RENDER_URL: 'http://lgh-render:8080/render',\n\n    // Model Gemini (đổi tên model tại đây khi Google ra bản mới)\n    MODEL_PHAN_LOAI: 'gemini-3.8-flash',\n    MODEL_OCR: 'gemini-3.8-flash',\n    MODEL_GIAI_DE: 'gemini-4-argon',\n\n    MAX_ANH: 15,              // số ảnh tối đa mỗi đề\n    PHUT_COI_LA_TREO: 30,     // dòng \"Đang xử lý\" quá số phút này sẽ bị đánh \"Lỗi\"\n\n    // MẪU LỜI GIẢI CỦA LGH – dán mẫu thật của nhóm vào giữa hai dấu ` `\n    MAU_LOI_GIAI: `Với MỖI câu, trình bày đúng theo khung sau:\n\n**Câu {số câu}.**\n**Phương pháp giải:**\n{kiến thức, công thức, hướng làm cần dùng – ngắn gọn}\n**Lời giải chi tiết:**\n{các bước giải đầy đủ, rõ ràng}\n**Đáp án:** {trắc nghiệm: chữ cái đáp án đúng; đúng/sai: Đ/S từng ý; trả lời ngắn và tự luận: kết quả cuối}`,\n\n    // (Tuỳ chọn) dán 1–2 lời giải mẫu đạt chuẩn của LGH để AI bắt chước văn phong\n    VI_DU_LOI_GIAI: ``,\n  },\n}];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "29b527ac-4ea2-5d15-9d71-59714e870f35",
+      "name": "Cấu hình",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Cấu hình').first().json.SHEET_ID }}/values/{{ encodeURIComponent(\"'\" + $('Cấu hình').first().json.SHEET_TAB + \"'!A1:T\") }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {}
+      },
+      "id": "1cea9447-fa43-53af-9d57-d174121f8bc2",
+      "name": "Đọc sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Chọn 1 dòng trạng thái \"Mới\" để xử lý; đồng thời đánh \"Lỗi\" các dòng treo quá lâu.\nconst cfg = $('Cấu hình').first().json;\nconst rows = $input.first().json.values || [];\nconst norm = (s) => (s ?? '').toString().normalize('NFC').toLowerCase().replace(/\\s+/g, ' ').trim();\nconst nowIso = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 19) + '+07:00';\nconst q = (col, row) => `'${cfg.SHEET_TAB}'!${col}${row}`;\n\nlet target = null;\nconst stuck = [];\nfor (let i = 1; i < rows.length; i++) {\n  const r = rows[i];\n  const st = norm(r[4]);\n  if (!target && st.startsWith('mới') && (r[3] || '').trim()) target = { rowNumber: i + 1, r, duyetTay: st.includes('duyệt tay') };\n  if (st === 'đang xử lý') {\n    const t = Date.parse(r[17] || '');\n    if (!isNaN(t) && Date.now() - t > cfg.PHUT_COI_LA_TREO * 60e3) stuck.push(i + 1);\n  }\n}\nif (!target) return [];\n\nconst existing = [];\nfor (let i = 1; i < rows.length; i++) {\n  const rowNumber = i + 1;\n  if (rowNumber === target.rowNumber) continue;\n  const r = rows[i];\n  existing.push({\n    rowNumber,\n    status: norm(r[4]),\n    postUrl: (r[2] || '').trim(),\n    key: [r[7], r[8], r[9], r[10], r[11]].map(norm).join('|'),\n  });\n}\n\nconst imageUrls = (target.r[3] || '')\n  .split(/\\s+/).map((s) => s.trim()).filter((u) => /^https?:\\/\\//i.test(u))\n  .slice(0, cfg.MAX_ANH);\n\nconst data = [\n  { range: q('E', target.rowNumber), values: [['Đang xử lý']] },\n  { range: q('R', target.rowNumber), values: [[nowIso()]] },\n  ...stuck.map((n) => ({ range: q('E', n), values: [['Lỗi – quá thời gian, xem Executions trong n8n']] })),\n];\n\nreturn [{\n  json: {\n    rowNumber: target.rowNumber,\n    duyetTay: target.duyetTay,\n    ngay: target.r[0] || '',\n    nhom: target.r[1] || '',\n    postUrl: (target.r[2] || '').trim(),\n    imageUrls,\n    existing,\n    markBody: { valueInputOption: 'RAW', data },\n  },\n}];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "3b036288-5c8b-5edd-bc4c-19c089808978",
+      "name": "Chọn đề mới",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Cấu hình').first().json.SHEET_ID }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.markBody) }}",
+        "options": {}
+      },
+      "id": "943d3ddc-8a81-5559-8330-bdaa9adad9a3",
+      "name": "Đánh dấu đang xử lý",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Chọn đề mới').first().json;\nif (!d.imageUrls.length) throw new Error(`Dòng ${d.rowNumber}: cột D không có link ảnh hợp lệ`);\nreturn d.imageUrls.map((url, index) => ({ json: { url, index } }));\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "e19c07cd-c552-510b-bcdd-2a37c711a0ab",
+      "name": "Tách link ảnh",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 60000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36"
+            }
+          ]
+        }
+      },
+      "id": "a40575a3-424e-53ec-8a41-98109d7fabca",
+      "name": "Tải ảnh",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gom các ảnh đã tải thành base64 để gửi Gemini (bỏ qua ảnh tải lỗi)\nconst cfg = $('Cấu hình').first().json;\nconst src = $('Chọn đề mới').first().json;\nconst items = $input.all();\nconst images = [];\nlet loi = 0;\nconst sniff = (b) => {\n  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';\n  if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';\n  if (b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP') return 'image/webp';\n  return null;\n};\nfor (let i = 0; i < items.length; i++) {\n  if (!items[i].binary || !items[i].binary.data) { loi++; continue; }\n  const buf = await this.helpers.getBinaryDataBuffer(i, 'data');\n  const mime = sniff(buf);\n  if (!mime) { loi++; continue; }\n  images.push({ mime, data: buf.toString('base64') });\n}\n// Không tải được ảnh nào (thường do link ảnh Facebook hết hạn) -> đánh dấu để Claude lấy lại link ảnh\nconst nowIso = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 19) + '+07:00';\nconst writeBody = { valueInputOption: 'RAW', data: [\n  { range: `'${cfg.SHEET_TAB}'!E${src.rowNumber}`, values: [['Lấy lại ảnh']] },\n  { range: `'${cfg.SHEET_TAB}'!Q${src.rowNumber}:R${src.rowNumber}`, values: [['Không tải được ảnh nào – link ảnh có thể đã hết hạn.', nowIso]] },\n] };\nreturn [{ json: { images, soAnhLoi: loi, coAnh: images.length > 0, writeBody } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "3b027847-0bdd-591d-a909-2c322bb5a70d",
+      "name": "Gom ảnh",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "1cc485e6-bba4-5d0c-8d18-99eb305de96b",
+              "leftValue": "={{ $json.coAnh }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "14381a66-dd48-559b-b369-aa8cde556411",
+      "name": "Có ảnh?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1650,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Cấu hình').first().json.SHEET_ID }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.writeBody) }}",
+        "options": {}
+      },
+      "id": "caabcab1-47b4-570c-a892-2dbc934d9d30",
+      "name": "Ghi cần lấy lại ảnh",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1870,
+        640
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const { images } = $('Gom ảnh').first().json;\nconst prompt = `Bạn là biên tập viên kiểm duyệt đề thi của Loigiaihay. Các ảnh sau là những trang đầu của một đề thi được chia sẻ trên Facebook.\n\n1. Trích thông tin (chỉ ghi những gì thấy trong ảnh, không có thì để chuỗi rỗng):\n- don_vi: tên Sở GD&ĐT / Phòng GD&ĐT / Trường ra đề, ghi như trên đề (ví dụ \"Trường THPT Chu Văn An – Hà Nội\").\n- ky_thi: ví dụ \"Kiểm tra giữa học kì I\", \"Kiểm tra cuối học kì II\", \"Khảo sát chất lượng lần 1\", \"Thi thử tốt nghiệp THPT\", \"Tuyển sinh vào lớp 10\", \"Học sinh giỏi cấp tỉnh\".\n- mon: tên môn (ví dụ \"Toán\", \"Ngữ văn\", \"Tiếng Anh\", \"Vật lí\").\n- khoi: chỉ ghi số lớp (ví dụ \"10\"). Thi tốt nghiệp THPT ghi \"12\"; tuyển sinh lớp 10 ghi \"9\".\n- nam_hoc: dạng \"2026-2027\".\n- ma_de: mã đề nếu có.\n\n2. phan_loai:\n- \"CHINH_THONG\": đề do Sở/Phòng GD&ĐT hoặc nhà trường ra: có tên đơn vị giáo dục ở đầu đề và kỳ thi cụ thể (thường kèm năm học, thời gian làm bài, mã đề, chữ \"ĐỀ CHÍNH THỨC\").\n- \"TU_SOAN\": đề do cá nhân giáo viên / trung tâm / fanpage tự soạn: ghi tên cá nhân hoặc trung tâm, hoặc các cụm \"đề ôn tập\", \"đề luyện tập\", \"đề tham khảo\", \"đề phát triển từ đề minh họa\", \"đề dự đoán\", \"đề tự luyện\", hoặc không có tên đơn vị giáo dục nào.\n- \"NGHI_NGO\": không đủ thông tin để kết luận, ảnh không phải đề thi, hoặc có dấu hiệu mâu thuẫn.\n\n3. ly_do: 1–2 câu tiếng Việt giải thích kết luận.`;\n\nconst schema = {\n  type: 'OBJECT',\n  properties: {\n    don_vi: { type: 'STRING' }, ky_thi: { type: 'STRING' }, mon: { type: 'STRING' },\n    khoi: { type: 'STRING' }, nam_hoc: { type: 'STRING' }, ma_de: { type: 'STRING' },\n    phan_loai: { type: 'STRING', enum: ['CHINH_THONG', 'TU_SOAN', 'NGHI_NGO'] },\n    ly_do: { type: 'STRING' },\n  },\n  required: ['don_vi', 'ky_thi', 'mon', 'khoi', 'nam_hoc', 'ma_de', 'phan_loai', 'ly_do'],\n};\n\nconst parts = [{ text: prompt }, ...images.slice(0, 3).map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];\nreturn [{ json: { body: { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema } } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "0ee56579-dee7-555a-b069-47f9380bdf3d",
+      "name": "Yêu cầu phân loại",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Cấu hình').first().json.MODEL_PHAN_LOAI }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "4b392d68-31f4-5b77-9874-aa7c30e2231a",
+      "name": "Gemini phân loại",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "function geminiText(resp) {\n  const parts = resp?.candidates?.[0]?.content?.parts || [];\n  const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');\n  if (!text) throw new Error('Gemini không trả về nội dung: ' + JSON.stringify(resp).slice(0, 800));\n  return text;\n}\nconst geminiJson = (resp) => JSON.parse(geminiText(resp).trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, ''));\n\nconst cfg = $('Cấu hình').first().json;\nconst src = $('Chọn đề mới').first().json;\nconst { soAnhLoi } = $('Gom ảnh').first().json;\nconst info = geminiJson($input.first().json);\nconst norm = (s) => (s ?? '').toString().normalize('NFC').toLowerCase().replace(/\\s+/g, ' ').trim();\nconst nowIso = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 19) + '+07:00';\n\n// --- Check trùng ---\nlet trungVoi = '';\nconst sameLink = src.existing.find((e) => e.postUrl && e.postUrl === src.postUrl && !e.status.startsWith('lỗi'));\nif (sameLink) trungVoi = `Dòng ${sameLink.rowNumber} (cùng link bài)`;\nconst key = [info.don_vi, info.ky_thi, info.mon, info.khoi, info.nam_hoc].map(norm).join('|');\nconst keyDuDung = info.don_vi && info.ky_thi && info.mon && info.nam_hoc;\nif (!trungVoi && keyDuDung) {\n  const hit = src.existing.find((e) => e.key === key && ['đang xử lý', 'chờ duyệt', 'đã duyệt'].includes(e.status));\n  if (hit) trungVoi = `Dòng ${hit.rowNumber} (cùng đơn vị, kỳ thi, môn, khối, năm học)`;\n}\n\nconst nhan = { CHINH_THONG: 'Chính thống', TU_SOAN: 'Tự soạn', NGHI_NGO: 'Nghi ngờ' }[info.phan_loai] || info.phan_loai;\nlet tiepTuc, trangThai;\nif (trungVoi) { tiepTuc = false; trangThai = 'Loại – trùng'; }\nelse if (info.phan_loai === 'CHINH_THONG' || src.duyetTay) { tiepTuc = true; trangThai = 'Đang xử lý'; }\nelse if (info.phan_loai === 'TU_SOAN') { tiepTuc = false; trangThai = 'Loại – tự soạn'; }\nelse { tiepTuc = false; trangThai = 'Cần xem'; }\n\nconst ghiChu = [src.duyetTay ? 'BTV đã duyệt tay, bỏ qua kết luận phân loại của AI.' : '',\n  soAnhLoi ? `${soAnhLoi} ảnh tải lỗi.` : ''].filter(Boolean).join(' ');\n\n// Ghi E..R nếu dừng tại đây\nconst rowValues = [trangThai, nhan, info.ly_do, info.don_vi, info.ky_thi, info.mon, info.khoi, info.nam_hoc,\n  '', trungVoi, '', '', ghiChu, nowIso()];\nconst writeBody = { valueInputOption: 'RAW', data: [{ range: `'${cfg.SHEET_TAB}'!E${src.rowNumber}:R${src.rowNumber}`, values: [rowValues] }] };\n\nconst { existing, markBody, ...giuLai } = src;\nreturn [{ json: { ...giuLai, info, nhanPhanLoai: nhan, ghiChu, tiepTuc, trangThai, trungVoi, writeBody } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "82d9b064-0f88-5507-8ed7-6f1e7a89095b",
+      "name": "Kết luận phân loại",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d278bce8-118d-5580-bfed-81dc5d2ad08c",
+              "leftValue": "={{ $json.tiepTuc }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "632048ae-e119-5a3d-a108-69afe0430054",
+      "name": "Xử lý tiếp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Cấu hình').first().json.SHEET_ID }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.writeBody) }}",
+        "options": {}
+      },
+      "id": "f54fe267-fdf7-5fac-9a99-85ae0518851b",
+      "name": "Ghi kết quả loại",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Xử lý tiếp?').first().json;\nconst { images } = $('Gom ảnh').first().json;\nlet layoutGuide = '';\ntry {\n  const layoutPages = $('Phân tích bố cục YOLO').first().json.pages || [];\n  layoutGuide = layoutPages.map((p) => p.layout_summary || '').filter(Boolean).join('\\n\\n');\n} catch (_) {\n  layoutGuide = '';\n}\nconst layoutSection = layoutGuide\n  ? `\\n\\nBẢN ĐỒ BỐ CỤC ĐÃ ĐO TỰ ĐỘNG BẰNG DOCLAYOUT-YOLO (hãy bám sát thứ tự khối và vị trí trái/phải/giữa):\\n${layoutGuide}\\n`\n  : '';\nconst prompt = `Các ảnh sau là ảnh chụp một đề thi (có thể kèm đáp án / hướng dẫn chấm), sắp theo thứ tự trang (trang 1 tương ứng anh_so = 1, trang 2 tương ứng anh_so = 2...).${layoutSection}\nNhiệm vụ: CHÉP LẠI NGUYÊN VĂN sang Markdown và TRẢ VỀ TỌA ĐỘ CÁC HÌNH VẼ để hệ thống tự cắt ảnh gốc chèn vào file Word.\n\nQuy tắc bắt buộc:\n- Chép đúng từng chữ, từng số, từng dấu. KHÔNG sửa lỗi của đề, KHÔNG thêm, KHÔNG bớt, KHÔNG giải, KHÔNG tóm tắt.\n- KHÔNG chép lại phần đầu trang (tên trường/sở, tên kỳ thi, môn, thời gian làm bài, mã đề) vào de_markdown nếu đã tách sang trường header_trai và header_phai; hoặc nếu có phần tiêu đề chung thì giữ gọn dạng in đậm.\n- Mỗi câu bắt đầu bằng dòng \"**Câu n.**\" hoặc \"**Bài n.**\" (giữ đúng đánh số của đề). Tiêu đề phần (PHẦN I, PHẦN II...) in đậm đúng nguyên văn (ví dụ \"**PHẦN I.** *Câu trắc nghiệm...*\").\n- Các phương án A, B, C, D (và các ý a, b, c, d): ĐẾM ĐÚNG SỐ HÀNG x SỐ CỘT TRONG ẢNH GỐC! Nếu trong ảnh cả 4 phương án A, B, C, D nằm trên CÙNG 1 HÀNG NGANG -> BẮT BUỘC dùng bảng 4 cột (\"| | | | |\" rồi \"|---|---|---|---|\" rồi \"| **A.** ... | **B.** ... | **C.** ... | **D.** ... |\"), KHÔNG tự ý tách thành 2 hàng 2 cột. Nếu ảnh xếp 2 cột x 2 hàng -> dùng bảng 2 cột. Nếu ảnh xếp mỗi ý 1 dòng -> viết mỗi ý 1 dòng riêng bình thường (TUYỆT ĐỐI KHÔNG bọc dấu \"|\" quanh từng dòng đơn lẻ), chữ cái **A.**, **B.**, **C.**, **D.** in đậm.\n- Mọi công thức, ký hiệu toán/lí/hóa viết bằng LaTeX: trong dòng dùng $...$, công thức đứng riêng dùng $$...$$. Ví dụ: $\\\\frac{1}{2}$, $\\\\sqrt{x^2+1}$, $\\\\vec{AB}$, $\\\\mathrm{H_2SO_4}$, $60^\\\\circ$, ký hiệu song song viết $DE // BC$.\n- Bảng (bảng biến thiên, bảng số liệu, bảng đáp án) viết thành bảng Markdown dạng | ... |, chép ĐẦY ĐỦ tất cả các hàng kể cả hàng tiêu đề đầu tiên.\n- Chỗ có hình vẽ / đồ thị / sơ đồ / hình minh họa:\n  + BẮT BUỘC phải chép đủ TẤT CẢ các hình có trong ảnh (tham khảo vị trí HÌNH_YOLO trong BẢN ĐỒ BỐ CỤC và tự kiểm tra thêm nếu ảnh có hình vẽ nét mảnh mà YOLO chưa liệt kê, ví dụ đồ thị/thấu kính/mạch điện nhỏ), tự đánh số [HÌNH 1], [HÌNH 2], ... liên tục theo đúng thứ tự xuất hiện từ trên xuống dưới của đề; tuyệt đối KHÔNG bỏ sót hình nào và KHÔNG đánh nhầm số/trang của hình.\n  + Mỗi [HÌNH k] BẮT BUỘC phải đặt NGAY TẠI ĐOẠN/Ý CÓ NHẮC TỚI \"(Hình k)\" hoặc \"Hình k\" (ví dụ: ý 1. có \"(Hình 1)\" -> đặt [HÌNH 1] ngay cạnh/dưới ý 1.; ý 2. có \"(Hình 2)\" -> đặt [HÌNH 2] ngay cạnh/dưới ý 2.; Câu 3 có \"Hình 4\" -> đặt [HÌNH 4] ngay cạnh đề Câu 3). TUYỆT ĐỐI KHÔNG dồn nhiều [HÌNH] xuống cuối câu hay cuối phần.\n  + Nếu hình nằm BÊN PHẢI hoặc BÊN TRÁI (cùng hàng ngang với phần đề bài của câu): đặt CHỈ phần đề bài + [HÌNH n] vào bảng 2 cột không tiêu đề (\"| | |\" rồi \"|---|---|\" rồi \"| <phần đề bài> | [HÌNH n: mô tả ngắn] |\"). Nếu bên dưới có các phương án A, B, C, D xếp ngang thì đặt bảng phương án A, B, C, D thành một bảng RIÊNG ở ngay bên dưới (TUYỆT ĐỐI KHÔNG xếp A, B, C, D thành 4 hàng dọc bên trong bảng 2 cột của hình, và TUYỆT ĐỐI KHÔNG lồng bảng số liệu nhiều cột vào bên trong bảng 2 cột của hình).\n  + Nếu nhiều hình nhỏ (như Hình 1, Hình 2, Hình 3, Hình 4) nằm CHUNG trong 1 khung viền hoặc lưới kẻ liền nhau -> giữ nguyên thành MỘT [HÌNH n: ...] duy nhất bao trọn cả khung đó (KHÔNG tách thành nhiều ảnh rời). Chỉ tách thành nhiều [HÌNH] trong bảng nhiều cột nếu các hình hoàn toàn rời rạc, không chung khung viền.\n  + Nếu hình nằm BÊN DƯỚI câu hỏi: ghi đúng một dòng riêng \"[HÌNH n: mô tả ngắn hình gì, nằm ở câu nào]\" (n đánh số từ 1, 2, 3...) đúng vị trí xuất hiện trong đề (KHÔNG đặt dấu \"|\" quanh dòng này).\n  + Trong MỌI trường hợp, thêm một mục tương ứng vào mảng hinh_anh với tọa độ box_2d chính xác bao trọn hình đó (kể cả chữ chú thích/tên \"Hình n\" bên dưới). Khi hình đã có HÌNH_YOLO tương ứng trong BẢN ĐỒ BỐ CỤC ở trang nào thì BẮT BUỘC chép đúng anh_so của trang đó và giữ đúng box=[ymin, xmin, ymax, xmax] đó (không tự đoán sang trang khác hay tọa độ khác). Số phần tử trong hinh_anh PHẢI KHỚP ĐỦ với tất cả các tag [HÌNH n] đã viết trong de_markdown (tuyệt đối không để sót id nào).\n- Chữ hoặc số thực sự mờ nhòe không thể đọc mới ghi \"[KHÔNG RÕ]\" (không ghi \"[KHÔNG RÕ]\" cho cụm tham chiếu như \"(Hình 7)\" khi có hình bên cạnh).\n- Bỏ qua chữ ký, logo, watermark, chữ của người đăng Facebook viết thêm lên ảnh.\n\nTrả về JSON:\n- header_trai: nội dung cột trái phần đầu đề (ví dụ tên Sở/Phòng/Trường, mã đề nếu nằm bên trái; phân cách dòng bằng \\\\n, giữ nguyên định dạng **in đậm** / *in nghiêng* giống ảnh). Chuỗi rỗng nếu đề không chia 2 cột.\n- header_phai: nội dung cột phải phần đầu đề (ví dụ tên kỳ thi, môn, lớp, năm học, thời gian làm bài; phân cách dòng bằng \\\\n, giữ nguyên định dạng **in đậm** / *in nghiêng* giống ảnh). Chuỗi rỗng nếu đề không chia 2 cột.\n- de_markdown: toàn bộ phần ĐỀ (bắt đầu từ phần I / Câu 1, hoặc gồm cả tiêu đề nếu không chia 2 cột).\n- hinh_anh: mảng các hình vẽ cần cắt từ ảnh gốc. Mỗi phần tử gồm:\n  - id: số thứ tự n khớp với [HÌNH n: ...]\n  - anh_so: số thứ tự trang ảnh chứa hình đó (1-based: ảnh đầu là 1)\n  - box_2d: mảng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang chuẩn hóa 0..1000 của Gemini.\n- co_dap_an: true nếu trong ảnh có phần đáp án / hướng dẫn chấm / lời giải.\n- dap_an_markdown: toàn bộ phần đáp án / hướng dẫn chấm, chép nguyên văn theo cùng quy tắc (chuỗi rỗng nếu không có).\n- so_cau: tổng số câu của đề.\n- ghi_chu: những điểm biên tập viên cần lưu ý (ảnh mờ, thiếu trang, thứ tự trang lộn xộn, số câu không liên tục...). Chuỗi rỗng nếu không có.`;\n\nconst schema = {\n  type: 'OBJECT',\n  properties: {\n    header_trai: { type: 'STRING' },\n    header_phai: { type: 'STRING' },\n    de_markdown: { type: 'STRING' },\n    hinh_anh: {\n      type: 'ARRAY',\n      items: {\n        type: 'OBJECT',\n        properties: {\n          id: { type: 'INTEGER' },\n          anh_so: { type: 'INTEGER' },\n          box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },\n        },\n        required: ['id', 'anh_so', 'box_2d'],\n      },\n    },\n    co_dap_an: { type: 'BOOLEAN' },\n    dap_an_markdown: { type: 'STRING' },\n    so_cau: { type: 'INTEGER' },\n    ghi_chu: { type: 'STRING' },\n  },\n  required: ['header_trai', 'header_phai', 'de_markdown', 'hinh_anh', 'co_dap_an', 'dap_an_markdown', 'so_cau', 'ghi_chu'],\n};\nconst parts = [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];\nreturn [{ json: { data: d, body: { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "438ffa8e-9776-562f-b986-9b538a37a2f4",
+      "name": "Yêu cầu OCR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Cấu hình').first().json.MODEL_OCR }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "e87ab860-2299-54d6-bf22-a370f6fd1990",
+      "name": "Gemini OCR",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "function geminiText(resp) {\n  const parts = resp?.candidates?.[0]?.content?.parts || [];\n  const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');\n  if (!text) throw new Error('Gemini không trả về nội dung: ' + JSON.stringify(resp).slice(0, 800));\n  return text;\n}\nconst geminiJson = (resp) => JSON.parse(geminiText(resp).trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, ''));\n\nconst d = $('Yêu cầu OCR').first().json.data;\nconst ocr = geminiJson($input.first().json);\nif (!(ocr.de_markdown || '').trim()) throw new Error('OCR không chép được nội dung đề');\nconst coDapAnGoc = !!ocr.co_dap_an && (ocr.dap_an_markdown || '').trim().length > 0;\nreturn [{ json: { ...d, ocr, coDapAnGoc } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "223e5145-a444-5439-9531-189064510dc1",
+      "name": "Đọc kết quả OCR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0d81cadc-916c-5ecf-8eca-8225f952c23a",
+              "leftValue": "={{ $json.coDapAnGoc }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3bf5bbfa-399e-5018-8a68-2c4bd7fcaf02",
+      "name": "Đã có đáp án?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nreturn [{ json: { ...d, loiGiai: { nguon: 'goc', markdown: d.ocr.dap_an_markdown } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "3c6bee69-a494-5a41-8cc0-828da6be64e3",
+      "name": "Dùng đáp án gốc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst cfg = $('Cấu hình').first().json;\nconst { images } = $('Gom ảnh').first().json;\nconst viDu = (cfg.VI_DU_LOI_GIAI || '').trim();\nconst prompt = `Bạn là giáo viên giỏi môn ${d.info.mon || ''} ${d.info.khoi ? 'lớp ' + d.info.khoi : ''}, đang viết lời giải chi tiết cho Loigiaihay.\nHãy giải TẤT CẢ các câu trong đề dưới đây (đề đã được chép từ ảnh; ảnh gốc gửi kèm để xem hình vẽ và đối chiếu).\n\nYÊU CẦU TRÌNH BÀY (bắt buộc theo mẫu của Loigiaihay):\n${cfg.MAU_LOI_GIAI}\n${viDu ? '\\nVÍ DỤ LỜI GIẢI ĐẠT CHUẨN (bắt chước văn phong, độ chi tiết):\\n' + viDu + '\\n' : ''}\nQuy tắc:\n- Giải đúng chương trình, kiến thức của lớp ${d.info.khoi || 'tương ứng'}; dùng cách giải học sinh lớp đó hiểu được.\n- Công thức viết LaTeX: trong dòng $...$, đứng riêng $$...$$. Mỗi bước một dòng.\n- Giải theo đúng thứ tự và số câu của đề, không bỏ câu nào.\n- Câu nào không chắc chắn kết quả, hoặc đề có chỗ [KHÔNG RÕ] / sai đề, thêm dòng \"**[CẦN KIỂM TRA]:** lý do\" ngay dưới câu đó.\n- Chỉ trả về phần lời giải dạng Markdown, không viết lời mở đầu hay kết luận.\n\nĐỀ BÀI:\n${d.ocr.de_markdown}`;\nconst parts = [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];\nreturn [{ json: { data: d, body: { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'text/plain' } } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "b34c77ff-4361-5ab0-838f-2adcfd022add",
+      "name": "Yêu cầu giải đề",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Cấu hình').first().json.MODEL_GIAI_DE }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "3ec9695b-f30c-50da-9112-93f7050e5fc3",
+      "name": "Gemini giải đề",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3740,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "function geminiText(resp) {\n  const parts = resp?.candidates?.[0]?.content?.parts || [];\n  const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');\n  if (!text) throw new Error('Gemini không trả về nội dung: ' + JSON.stringify(resp).slice(0, 800));\n  return text;\n}\nconst d = $('Yêu cầu giải đề').first().json.data;\nconst md = geminiText($input.first().json).trim().replace(/^```(?:markdown|md)?\\s*/i, '').replace(/```\\s*$/, '');\nreturn [{ json: { ...d, loiGiai: { nguon: 'ai', markdown: md } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "69a8a333-ac0c-5b29-9a91-b0d06420d428",
+      "name": "Đọc lời giải",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst { images } = $('Gom ảnh').first().json;\nconst loai = d.loiGiai.nguon === 'goc' ? 'ĐÁP ÁN GỐC (chép từ ảnh)' : 'LỜI GIẢI DO AI VIẾT';\nconst prompt = `Bạn là người kiểm định chất lượng, rất khắt khe. Ảnh gốc của đề gửi kèm.\nKiểm tra 2 việc:\n1. Bản CHÉP ĐỀ dưới đây có khớp ảnh gốc không (sai số, sai dấu, sai công thức, thiếu câu, thiếu phương án)?\n2. Tự giải độc lập từng câu rồi so với ${loai}. Liệt kê các câu có kết quả khác, lập luận sai, thiếu câu, hoặc không khớp số câu của đề.\n\nChỉ liệt kê câu CÓ VẤN ĐỀ. Ghi \"cau\" dạng \"Câu 5\" (hoặc \"Câu 3b\"), \"ly_do\" ngắn gọn bằng tiếng Việt, ghi rõ là lỗi chép đề hay lỗi đáp án/lời giải.\nnhan_xet: 1–2 câu đánh giá chung.\n\nBẢN CHÉP ĐỀ:\n${d.ocr.de_markdown}\n\n${loai}:\n${d.loiGiai.markdown}`;\nconst schema = {\n  type: 'OBJECT',\n  properties: {\n    cau_can_kiem_tra: { type: 'ARRAY', items: { type: 'OBJECT', properties: { cau: { type: 'STRING' }, ly_do: { type: 'STRING' } }, required: ['cau', 'ly_do'] } },\n    nhan_xet: { type: 'STRING' },\n  },\n  required: ['cau_can_kiem_tra', 'nhan_xet'],\n};\nconst parts = [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];\nreturn [{ json: { data: d, body: { contents: [{ role: 'user', parts }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema } } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "165d4bd3-bc31-5612-a682-aa40e38e932d",
+      "name": "Yêu cầu kiểm tra",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4180,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Cấu hình').first().json.MODEL_GIAI_DE }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "eaa5219a-144e-5b34-8637-ffc7d97f94dc",
+      "name": "Gemini kiểm tra",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4400,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "function geminiText(resp) {\n  const parts = resp?.candidates?.[0]?.content?.parts || [];\n  const text = parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');\n  if (!text) throw new Error('Gemini không trả về nội dung: ' + JSON.stringify(resp).slice(0, 800));\n  return text;\n}\nconst geminiJson = (resp) => JSON.parse(geminiText(resp).trim().replace(/^```(?:json)?\\s*/i, '').replace(/```\\s*$/, ''));\n\nconst d = $('Yêu cầu kiểm tra').first().json.data;\nconst { images } = $('Gom ảnh').first().json;\nlet kiemTra;\ntry { kiemTra = geminiJson($input.first().json); }\ncatch (e) { kiemTra = { cau_can_kiem_tra: [], nhan_xet: 'Bước kiểm tra tự động lỗi: ' + e.message }; }\n\nconst i = d.info;\nconst baseName = [i.mon, i.khoi ? 'Lop' + i.khoi : '', i.don_vi, i.ky_thi, i.nam_hoc, i.ma_de ? 'Ma' + i.ma_de : '']\n  .filter(Boolean).join('_') || `De_dong_${d.rowNumber}`;\nconst tieuDe = [i.ky_thi, i.mon ? 'môn ' + i.mon : '', i.khoi ? 'lớp ' + i.khoi : '', i.nam_hoc ? 'năm học ' + i.nam_hoc : '']\n  .filter(Boolean).join(' ') + (i.don_vi ? ' – ' + i.don_vi : '');\n\nconst examHeader = {\n  left: (d.ocr.header_trai || i.don_vi || '').trim(),\n  right: (d.ocr.header_phai || [i.ky_thi, i.mon ? `Môn: ${i.mon}${i.khoi ? ' ' + i.khoi : ''}` : '', i.nam_hoc ? `Năm học: ${i.nam_hoc}` : ''].filter(Boolean).join('\\n')).trim(),\n};\nconst crops = Array.isArray(d.ocr.hinh_anh) ? d.ocr.hinh_anh : [];\n\nconst documents = [];\nif (d.loiGiai.nguon === 'goc') {\n  const da = d.loiGiai.markdown.trim();\n  documents.push({\n    suffix: 'De_va_DapAn',\n    title: '',\n    exam_header: examHeader,\n    markdown: d.ocr.de_markdown.trim() + '\\n\\n' + (/^#/.test(da) ? '' : '## ĐÁP ÁN\\n\\n') + da + '\\n',\n  });\n} else {\n  documents.push({\n    suffix: 'De',\n    title: '',\n    exam_header: examHeader,\n    markdown: d.ocr.de_markdown.trim() + '\\n',\n  });\n  documents.push({\n    suffix: 'LoiGiai_ThamKhao',\n    title: 'Lời giải tham khảo – ' + tieuDe,\n    markdown: '*Lời giải tham khảo do Loigiaihay biên soạn.*\\n\\n' + d.loiGiai.markdown.trim() + '\\n',\n  });\n}\n\nreturn [{\n  json: {\n    data: d, kiemTra,\n    folderName: `${baseName} (dòng ${d.rowNumber})`,\n    renderBody: { base_name: baseName, documents, images, crops },\n  },\n}];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "ac9e030b-7fcd-55fe-8d01-57cf5894a81a",
+      "name": "Chuẩn bị dựng file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.folderName, mimeType: 'application/vnd.google-apps.folder', parents: [ $('Cấu hình').first().json.OUTPUT_FOLDER_ID ] }) }}",
+        "options": {}
+      },
+      "id": "fd6ededf-e0aa-5efd-8028-a01eb95f71ab",
+      "name": "Tạo thư mục Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4840,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Cấu hình').first().json.RENDER_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Chuẩn bị dựng file').first().json.renderBody) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "id": "7f13c7f1-5fb2-512f-b20d-2557186778be",
+      "name": "Dựng Word + PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5060,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const files = $input.first().json.files || [];\nif (!files.length) throw new Error('Dịch vụ dựng file không trả về file nào: ' + JSON.stringify($input.first().json).slice(0, 500));\nconst out = [];\nfor (const f of files) {\n  const bin = await this.helpers.prepareBinaryData(Buffer.from(f.data, 'base64'), f.filename, f.mimeType);\n  out.push({ json: { filename: f.filename, mimeType: f.mimeType }, binary: { data: bin } });\n}\nreturn out;\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "09e3bd34-0609-52c7-baec-1c92d459dbcc",
+      "name": "Tách file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/upload/drive/v3/files?uploadType=media&supportsAllDrives=true&fields=id,parents",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "460ad860-813b-5517-83b4-462d5abc666f",
+      "name": "Tải lên Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5500,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://www.googleapis.com/drive/v3/files/{{ $json.id }}?supportsAllDrives=true&fields=id,name&addParents={{ $('Tạo thư mục Drive').first().json.id }}&removeParents={{ ($json.parents || []).join(',') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $('Tách file').item.json.filename }) }}",
+        "options": {}
+      },
+      "id": "1deff95d-5818-5fe1-8fd6-227789631b0f",
+      "name": "Đặt tên + chuyển thư mục",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5720,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Cấu hình').first().json;\nconst { data: d, kiemTra } = $('Chuẩn bị dựng file').first().json;\nconst folderId = $('Tạo thư mục Drive').first().json.id;\nconst nowIso = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 19) + '+07:00';\nconst i = d.info;\n\nconst ds = kiemTra.cau_can_kiem_tra || [];\nconst canKiemTra = ds.length ? `${ds.length} câu:\\n` + ds.map((c) => `• ${c.cau}: ${c.ly_do}`).join('\\n') : 'Không';\nconst ghiChu = [d.ghiChu, d.ocr.ghi_chu, kiemTra.nhan_xet, `AI chép được ${d.ocr.so_cau} câu.`,\n  ($input.all().length < 3 ? 'Thiếu file đầu ra, kiểm tra thư mục.' : '')].filter(Boolean).join('\\n');\n\nconst rowValues = ['Chờ duyệt', d.nhanPhanLoai, i.ly_do, i.don_vi, i.ky_thi, i.mon, i.khoi, i.nam_hoc,\n  d.loiGiai.nguon === 'goc' ? 'Có' : 'Không (AI giải)', '',\n  `https://drive.google.com/drive/folders/${folderId}`, canKiemTra, ghiChu, nowIso()];\nreturn [{ json: { writeBody: { valueInputOption: 'RAW', data: [{ range: `'${cfg.SHEET_TAB}'!E${d.rowNumber}:R${d.rowNumber}`, values: [rowValues] }] } } }];\n",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "202b794e-9be8-51bd-84a8-47f172b0d5c5",
+      "name": "Tổng hợp kết quả",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Cấu hình').first().json.SHEET_ID }}/values:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.writeBody) }}",
+        "options": {}
+      },
+      "id": "7616311a-995c-54e1-8959-ecddfe40e598",
+      "name": "Ghi kết quả",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6160,
+        200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "yolo-layout-node",
+      "name": "Phân tích bố cục YOLO",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://192.168.1.123:8081/analyze",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ images: $('Gom ảnh').first().json.images }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "13h30–24h, 2 phút/lần": {
+      "main": [
+        [
+          {
+            "node": "Cấu hình",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cấu hình": {
+      "main": [
+        [
+          {
+            "node": "Đọc sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đọc sheet": {
+      "main": [
+        [
+          {
+            "node": "Chọn đề mới",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chọn đề mới": {
+      "main": [
+        [
+          {
+            "node": "Đánh dấu đang xử lý",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đánh dấu đang xử lý": {
+      "main": [
+        [
+          {
+            "node": "Tách link ảnh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tách link ảnh": {
+      "main": [
+        [
+          {
+            "node": "Tải ảnh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tải ảnh": {
+      "main": [
+        [
+          {
+            "node": "Gom ảnh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gom ảnh": {
+      "main": [
+        [
+          {
+            "node": "Có ảnh?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Có ảnh?": {
+      "main": [
+        [
+          {
+            "node": "Yêu cầu phân loại",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ghi cần lấy lại ảnh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yêu cầu phân loại": {
+      "main": [
+        [
+          {
+            "node": "Gemini phân loại",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini phân loại": {
+      "main": [
+        [
+          {
+            "node": "Kết luận phân loại",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kết luận phân loại": {
+      "main": [
+        [
+          {
+            "node": "Xử lý tiếp?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Xử lý tiếp?": {
+      "main": [
+        [
+          {
+            "node": "Phân tích bố cục YOLO",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ghi kết quả loại",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yêu cầu OCR": {
+      "main": [
+        [
+          {
+            "node": "Gemini OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini OCR": {
+      "main": [
+        [
+          {
+            "node": "Đọc kết quả OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đọc kết quả OCR": {
+      "main": [
+        [
+          {
+            "node": "Đã có đáp án?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đã có đáp án?": {
+      "main": [
+        [
+          {
+            "node": "Dùng đáp án gốc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Yêu cầu giải đề",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yêu cầu giải đề": {
+      "main": [
+        [
+          {
+            "node": "Gemini giải đề",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini giải đề": {
+      "main": [
+        [
+          {
+            "node": "Đọc lời giải",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dùng đáp án gốc": {
+      "main": [
+        [
+          {
+            "node": "Yêu cầu kiểm tra",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đọc lời giải": {
+      "main": [
+        [
+          {
+            "node": "Yêu cầu kiểm tra",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Yêu cầu kiểm tra": {
+      "main": [
+        [
+          {
+            "node": "Gemini kiểm tra",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini kiểm tra": {
+      "main": [
+        [
+          {
+            "node": "Chuẩn bị dựng file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chuẩn bị dựng file": {
+      "main": [
+        [
+          {
+            "node": "Tạo thư mục Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tạo thư mục Drive": {
+      "main": [
+        [
+          {
+            "node": "Dựng Word + PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dựng Word + PDF": {
+      "main": [
+        [
+          {
+            "node": "Tách file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tách file": {
+      "main": [
+        [
+          {
+            "node": "Tải lên Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tải lên Drive": {
+      "main": [
+        [
+          {
+            "node": "Đặt tên + chuyển thư mục",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Đặt tên + chuyển thư mục": {
+      "main": [
+        [
+          {
+            "node": "Tổng hợp kết quả",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tổng hợp kết quả": {
+      "main": [
+        [
+          {
+            "node": "Ghi kết quả",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Phân tích bố cục YOLO": {
+      "main": [
+        [
+          {
+            "node": "Yêu cầu OCR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {}
+}

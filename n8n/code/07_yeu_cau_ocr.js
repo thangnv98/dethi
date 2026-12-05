@@ -15,7 +15,7 @@ const ocrImages = images.map((im, i) => ({
   data: annotatedImages[i] || im.data,
 }));
 const layoutSection = layoutGuide
-  ? `\n\nBẢN ĐỒ BỐ CỤC ĐÃ ĐO TỰ ĐỘNG & ĐÁNH SỐ KHUNG ĐỎ [1], [2]... TRÊN ẢNH (hãy nhìn số [k] trên khung đỏ để đặt đúng thẻ [HÌNH k] và chép đúng tọa độ):\n${layoutGuide}\n`
+  ? `\n\nBẢN ĐỒ BỐ CỤC & TỌA ĐỘ CÁC KHUNG ĐỎ [1], [2]... (dùng đúng id=k, anh_so, box=[...] tương ứng với khung đỏ trên ảnh đánh số):\n${layoutGuide}\n`
   : '';
 const prompt = `Các ảnh sau là ảnh chụp một đề thi (có thể kèm đáp án / hướng dẫn chấm), sắp theo thứ tự trang (trang 1 tương ứng anh_so = 1, trang 2 tương ứng anh_so = 2...).${layoutSection}
 Nhiệm vụ: CHÉP LẠI NGUYÊN VĂN sang Markdown và TRẢ VỀ TỌA ĐỘ CÁC HÌNH VẼ để hệ thống tự cắt ảnh gốc chèn vào file Word.
@@ -28,12 +28,12 @@ Quy tắc bắt buộc:
 - Mọi công thức, ký hiệu toán/lí/hóa viết bằng LaTeX: trong dòng dùng $...$, công thức đứng riêng dùng $$...$$. Ví dụ: $\\frac{1}{2}$, $\\sqrt{x^2+1}$, $\\vec{AB}$, $\\mathrm{H_2SO_4}$, $60^\\circ$, ký hiệu song song viết $DE // BC$.
 - Bảng (bảng biến thiên, bảng số liệu, bảng đáp án) viết thành bảng Markdown dạng | ... |, chép ĐẦY ĐỦ tất cả các hàng kể cả hàng tiêu đề đầu tiên.
 - Chỗ có hình vẽ / đồ thị / sơ đồ / hình minh họa:
-  + Trên mỗi ảnh đã vẽ sẵn KHUNG ĐỎ ĐÁNH SỐ [1], [2], [3]... quanh các hình vẽ. Hãy nhìn đúng số [k] trên khung đỏ để đặt thẻ [HÌNH k] vào đúng câu/ý tương ứng trong de_markdown và chép đúng id=k, anh_so, box=[...] từ BẢN ĐỒ BỐ CỤC. Nếu phát hiện hình vẽ chưa được đóng khung đỏ trên ảnh (ví dụ hình nét đứt mảnh), tự đánh số id tiếp theo (không trùng số đã có trên khung đỏ), đặt [HÌNH id] đúng vị trí và trả về box_2d chính xác cho hình đó.
-  + Mỗi [HÌNH k] BẮT BUỘC phải đặt NGAY TẠI ĐOẠN/Ý CÓ NHẮC TỚI "(Hình k)" hoặc "Hình k" (ví dụ: ý 1. có "(Hình 1)" -> đặt [HÌNH 1] ngay cạnh/dưới ý 1.; ý 2. có "(Hình 2)" -> đặt [HÌNH 2] ngay cạnh/dưới ý 2.; Câu 3 có "Hình 4" -> đặt [HÌNH 4] ngay cạnh đề Câu 3). TUYỆT ĐỐI KHÔNG dồn nhiều [HÌNH] xuống cuối câu hay cuối phần.
+  + Trên bộ ảnh đánh số có vẽ sẵn KHUNG ĐỎ [1], [2], [3]... quanh các hình vẽ (khớp với BẢN ĐỒ BỐ CỤC). Hãy nhìn số [k] trên khung đỏ để đặt thẻ [HÌNH k] vào đúng câu/ý nơi hình đó xuất hiện trong de_markdown, và chép đúng id=k, anh_so, box=[...]. Lưu ý: số khung [k] không nhất thiết trùng với chữ "Hình ..." in trên giấy. Nếu phát hiện hình vẽ chưa được đóng khung đỏ, tự đánh số id tiếp theo (không trùng số đã có), đặt [HÌNH id] đúng vị trí và trả về box_2d chính xác.
+  + Không dồn nhiều [HÌNH] xuống cuối câu hay cuối phần; mỗi hình đặt ngay tại đoạn/ý chứa hình đó.
   + Nếu hình nằm BÊN PHẢI hoặc BÊN TRÁI (cùng hàng ngang với phần đề bài của câu): đặt CHỈ phần đề bài + [HÌNH n] vào bảng 2 cột không tiêu đề ("| | |" rồi "|---|---|" rồi "| <phần đề bài> | [HÌNH n: mô tả ngắn] |"). Nếu bên dưới có các phương án A, B, C, D thì đặt bảng phương án A, B, C, D thành một bảng RIÊNG ở ngay bên dưới đúng theo thứ tự hàng ngang của ảnh (ví dụ 2 cột x 2 hàng thì hàng 1 là "| **A.** ... | **B.** ... |", hàng 2 là "| **C.** ... | **D.** ... |"; TUYỆT ĐỐI KHÔNG gộp A với C, B với D và không xếp A, B, C, D thành 4 hàng dọc bên trong bảng 2 cột của hình, cũng không lồng bảng số liệu nhiều cột vào bên trong bảng 2 cột của hình).
   + Nếu nhiều hình nhỏ (như Hình 1, Hình 2, Hình 3, Hình 4) nằm CHUNG trong 1 khung viền hoặc lưới kẻ liền nhau -> giữ nguyên thành MỘT [HÌNH n: ...] duy nhất bao trọn cả khung đó (KHÔNG tách thành nhiều ảnh rời). Chỉ tách thành nhiều [HÌNH] trong bảng nhiều cột nếu các hình hoàn toàn rời rạc, không chung khung viền.
   + Nếu hình nằm BÊN DƯỚI câu hỏi: ghi đúng một dòng riêng "[HÌNH n: mô tả ngắn hình gì, nằm ở câu nào]" (n đánh số từ 1, 2, 3...) đúng vị trí xuất hiện trong đề (KHÔNG đặt dấu "|" quanh dòng này).
-  + Trong MỌI trường hợp, thêm một mục tương ứng vào mảng hinh_anh với tọa độ box_2d chính xác bao trọn hình đó (kể cả chữ chú thích/tên "Hình n" bên dưới). Khi hình đã có HÌNH_YOLO tương ứng trong BẢN ĐỒ BỐ CỤC ở trang nào thì BẮT BUỘC chép đúng anh_so của trang đó và giữ đúng box=[ymin, xmin, ymax, xmax] đó (không tự đoán sang trang khác hay tọa độ khác). Số phần tử trong hinh_anh PHẢI KHỚP ĐỦ với tất cả các tag [HÌNH n] đã viết trong de_markdown (tuyệt đối không để sót id nào).
+  + Trong MỌI trường hợp, mảng hinh_anh PHẢI KHỚP ĐỦ với tất cả các tag [HÌNH n] đã viết trong de_markdown (tuyệt đối không để sót id nào). Nếu hình đã có khung đỏ số [k] ở trang nào thì dùng đúng id=k, anh_so và box=[...] của khung đó.
 - Chữ hoặc số thực sự mờ nhòe không thể đọc mới ghi "[KHÔNG RÕ]" (không ghi "[KHÔNG RÕ]" cho cụm tham chiếu như "(Hình 7)" khi có hình bên cạnh).
 - Bỏ qua chữ ký, logo, watermark, chữ của người đăng Facebook viết thêm lên ảnh.
 
@@ -75,5 +75,14 @@ const schema = {
   },
   required: ['header_trai', 'header_phai', 'de_markdown', 'hinh_anh', 'co_dap_an', 'dap_an_markdown', 'so_cau', 'ghi_chu'],
 };
-const parts = [{ text: prompt }, ...ocrImages.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))];
+const toPart = (im) => ({ inline_data: { mime_type: im.mime, data: im.data } });
+const hasAnnotated = annotatedImages.some(Boolean);
+const parts = hasAnnotated
+  ? [
+      { text: prompt },
+      ...images.map(toPart),
+      { text: 'Các ảnh sau có khung đỏ đánh số [1], [2]..., CHỈ dùng để xác định số hiệu hình [HÌNH k]. Chép chữ, số, công thức từ các ảnh gốc sạch ở trên.' },
+      ...ocrImages.map(toPart),
+    ]
+  : [{ text: prompt }, ...images.map(toPart)];
 return [{ json: { data: d, body: { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema } } } }];

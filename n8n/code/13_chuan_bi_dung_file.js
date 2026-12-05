@@ -23,6 +23,16 @@ const examHeader = {
   right: (d.ocr.header_phai || [i.ky_thi, i.mon ? `Môn: ${i.mon}${i.khoi ? ' ' + i.khoi : ''}` : '', i.nam_hoc ? `Năm học: ${i.nam_hoc}` : ''].filter(Boolean).join('\n')).trim(),
 };
 const crops = Array.isArray(d.ocr.hinh_anh) ? d.ocr.hinh_anh : [];
+let yoloPages = [];
+try {
+  yoloPages = ($('Phân tích bố cục YOLO').first().json.pages || []).map((p) => ({
+    anh_so: p.anh_so,
+    figures: p.figures || [],
+    tables: p.tables || [],
+  }));
+} catch (_) {
+  yoloPages = [];
+}
 
 const documents = [];
 if (d.loiGiai.nguon === 'goc') {
@@ -51,6 +61,6 @@ return [{
   json: {
     data: d, kiemTra,
     folderName: `${baseName} (dòng ${d.rowNumber})`,
-    renderBody: { base_name: baseName, documents, images, crops },
+    renderBody: { base_name: baseName, documents, images, crops, yolo_pages: yoloPages },
   },
 }];

@@ -308,7 +308,8 @@ def prepare_cropped_images(crops: list, upright_images: list, out_dir: str, yolo
             page_layout = (yolo_pages or {}).get(page_no) or {}
             yolo_figs = page_layout.get("figures", []) if isinstance(page_layout, dict) else page_layout
             yolo_tables = page_layout.get("tables", []) if isinstance(page_layout, dict) else []
-            yolo_box = _match_yolo_box([ymin, xmin, ymax, xmax], yolo_figs)
+            by_id = next((f for f in yolo_figs if f.get("id") == hid), None)
+            yolo_box = by_id["box_2d"] if by_id else _match_yolo_box([ymin, xmin, ymax, xmax], yolo_figs)
             if yolo_box:
                 left, top, right, bottom = _snap_yolo_box(img, yolo_box)
                 for yf in yolo_figs:
@@ -463,9 +464,9 @@ def embed_crops_in_markdown(markdown: str, crop_paths: dict, crop_positions: dic
                 def _sub_tbl_fig(m):
                     h_i = int(m.group(1))
                     if h_i not in crop_paths:
-                        return m.group(0)
+                        return ""
                     if h_i in used_hids:
-                        return f"Hình {h_i}"
+                        return ""
                     used_hids.add(h_i)
                     return f"![]({crop_paths[h_i]})"
                 line = pat.sub(_sub_tbl_fig, line)
@@ -509,7 +510,7 @@ def embed_crops_in_markdown(markdown: str, crop_paths: dict, crop_positions: dic
             if crop_paths:
                 inline_hids = [int(m.group(1)) for m in pat.finditer(line) if int(m.group(1)) in crop_paths]
                 if inline_hids:
-                    clean_line = pat.sub(lambda m: f"Hình {int(m.group(1))}" if int(m.group(1)) in crop_paths else m.group(0), line).strip()
+                    clean_line = re.sub(r"\s{2,}", " ", pat.sub("", line)).strip()
                     fresh_hids = [h_i for h_i in inline_hids if h_i not in used_hids]
                     if not fresh_hids:
                         out_lines.append(clean_line)
@@ -531,25 +532,6 @@ def embed_crops_in_markdown(markdown: str, crop_paths: dict, crop_positions: dic
                         out_lines.extend(["", f"![]({crop_paths[hid]})", ""])
                     continue
             out_lines.append(line)
-
-    # Fallback an toan: neu Gemini tra ve crop id trong hinh_anh nhung quen ghi tag [HÌNH k] trong markdown -> tu tim doan co chu "Hinh k" de chen
-    if crop_paths:
-        missing_hids = sorted(h_i for h_i in crop_paths if h_i not in used_hids)
-        for hid in missing_hids:
-            pos = (crop_positions or {}).get(hid, "center")
-            for idx, ln in enumerate(out_lines):
-                if not ln.lstrip().startswith("|") and re.search(rf"\bH[ìi]nh\s*{hid}\b", ln, re.IGNORECASE):
-                    if pos in ("right", "left"):
-                        tbl_row = (
-                            f"| {ln.strip()} | ![]({crop_paths[hid]}) |"
-                            if pos == "right"
-                            else f"| ![]({crop_paths[hid]}) | {ln.strip()} |"
-                        )
-                        out_lines[idx:idx + 1] = ["", "| | |", "|---|---|", tbl_row, ""]
-                    else:
-                        out_lines[idx:idx + 1] = [ln, "", f"![]({crop_paths[hid]})", ""]
-                    used_hids.add(hid)
-                    break
 
     return "\n".join(out_lines)
 
@@ -797,14 +779,18 @@ def _inline_to_anchor_wrap_square(drawing_el, target_cx_emu: int, v_offset_emu: 
             pass
         anchor.append(extent)
 
-    for tag in ("wp:effectExtent", "wp:docPr", "wp:cNvGraphicFramePr"):
-        el = inline.find(qn(tag))
-        if el is not None:
-            anchor.append(el)
+    eff_el = inline.find(qn("wp:effectExtent"))
+    if eff_el is not None:
+        anchor.append(eff_el)
 
     wrap_sq = OxmlElement("wp:wrapSquare")
     wrap_sq.set("wrapText", "bothSides")
     anchor.append(wrap_sq)
+
+    for tag in ("wp:docPr", "wp:cNvGraphicFramePr"):
+        el = inline.find(qn(tag))
+        if el is not None:
+            anchor.append(el)
 
     graphic = inline.find(qn("a:graphic"))
     if graphic is not None:
@@ -1110,7 +1096,17 @@ def render(payload: dict) -> dict:
     raw_images = payload.get("images") or []
     upright_images = decode_upright_images(raw_images)
     crops = payload.get("crops") or []
-    yolo_pages = _fetch_yolo_figures(raw_images) if crops else {}
+    passed_yolo = payload.get("yolo_pages")
+    if isinstance(passed_yolo, list) and passed_yolo:
+        yolo_pages = {
+            int(p["anh_so"]): {
+                "figures": p.get("figures") or [],
+                "tables": p.get("tables") or [],
+            }
+            for p in passed_yolo if p.get("anh_so") is not None
+        }
+    else:
+        yolo_pages = _fetch_yolo_figures(raw_images) if crops else {}
 
     with tempfile.TemporaryDirectory() as tmp:
         crop_paths, crop_positions = prepare_cropped_images(crops, upright_images, tmp, yolo_pages=yolo_pages)
